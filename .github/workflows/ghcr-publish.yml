@@ -29,7 +29,7 @@ jobs:
     name: Build Docker image and push to GHCR
     runs-on: ubuntu-latest
     permissions:
-      contents: write # Required for keepalive action
+      contents: read
       packages: write
       id-token: write
 
@@ -37,9 +37,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Keep GitHub Actions alive
-        # Prevents GitHub from disabling the cron job after 60 days of inactivity
-        uses: entepotenz/keep-github-actions-alive-min-dependencies@v1
+      - name: Keep Workflow Alive
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.ACTIONS_TOKEN }}
+        run: |
+          # Extract the workflow filename (e.g., ghcr-publish.yml) from the environment reference
+          WORKFLOW_FILE=$(basename "${GITHUB_WORKFLOW_REF%%@*}")
+
+          printf "Keeping workflow active: %s\n" "$WORKFLOW_FILE"
+
+          # Send the PUT request to the GitHub API to reset the 60-day inactivity timer
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_FILE}/enable"
+
+          printf "Workflow successfully kept alive.\n"
 
       - name: Setup Docker buildx
         uses: docker/setup-buildx-action@v4
@@ -86,9 +97,10 @@ jobs:
             "https://ghcr.io/token?service=ghcr.io&scope=repository:${{ env.IMAGE_NAME }}:pull" \
             | jq -r .token)
 
-          # Fetch manifest from GHCR for this tag
-          status_code=$(curl -s -o /dev/null -w "%{http_code}" \
+          # Check if manifest/index exists in GHCR for this tag
+          status_code=$(curl -s -I -o /dev/null -w "%{http_code}" \
             -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
             "https://ghcr.io/v2/${{ env.IMAGE_NAME }}/manifests/$tag")
 
           if [ "$status_code" -eq 200 ]; then
