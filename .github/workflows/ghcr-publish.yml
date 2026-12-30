@@ -21,10 +21,24 @@ on:
         required: false
         type: string
         default: ''
+      all_platforms:
+        description: 'Build for all 7 Caddy Alpine architectures (default: amd64, arm64, arm/v7, arm/v6)'
+        required: false
+        type: boolean
+        default: false
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: lapicidae/caddy-dynv6
+  DEFAULT_PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7,linux/arm/v6
+  ALL_PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7,linux/arm/v6,linux/ppc64le,linux/s390x,linux/riscv64
+  COMMON_ANNOTATIONS: |-
+    index,manifest:org.opencontainers.image.authors=A. Hemmerle <github.com/lapicidae>
+    index,manifest:org.opencontainers.image.documentation=https://github.com/lapicidae/caddy-dynv6/blob/main/README.md
+    index,manifest:org.opencontainers.image.licenses=Apache-2.0
+    index,manifest:org.opencontainers.image.source=https://github.com/lapicidae/caddy-dynv6
+    index,manifest:org.opencontainers.image.title=caddy-dynv6
+    index,manifest:org.opencontainers.image.url=https://github.com/lapicidae/caddy-dynv6/blob/main/README.md
 
 jobs:
   build-and-push-docker-image:
@@ -38,6 +52,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
 
       - name: Setup Docker buildx
         uses: docker/setup-buildx-action@v4
@@ -57,14 +74,8 @@ jobs:
             exit 1
           fi
 
-          # Extract major and minor versions (e.g., from 2.11.4 extract 2 and 2.11)
-          major="${version%%.*}"
-          minor="${version%.*}"
-
           printf "Caddy Latest Version on Docker Hub: %s\n" "$version"
           printf "version=%s\n" "$version" >> "$GITHUB_OUTPUT"
-          printf "minor=%s\n" "$minor" >> "$GITHUB_OUTPUT"
-          printf "major=%s\n" "$major" >> "$GITHUB_OUTPUT"
 
       - name: Check if image tag already exists in GHCR
         id: check-tag
@@ -102,6 +113,7 @@ jobs:
         if: steps.check-tag.outputs.exists != 'true'
         id: get-upstream-labels
         run: |
+          date_time="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
           caddy_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "caddy:${{ steps.get-caddy-version.outputs.version }}-alpine")"
           dynv6_rev="$(git ls-remote https://github.com/KuyomieKurama/dynv6.git HEAD | cut -f 1)"
 
@@ -110,10 +122,26 @@ jobs:
             exit 1
           fi
 
+          printf "date_time=%s\n" "$date_time"
           printf "caddy_digest=%s\n" "$caddy_digest"
           printf "dynv6_rev=%s\n" "$dynv6_rev"
+          printf "date_time=%s\n" "$date_time" >> "$GITHUB_OUTPUT"
           printf "caddy_digest=%s\n" "$caddy_digest" >> "$GITHUB_OUTPUT"
           printf "dynv6_rev=%s\n" "$dynv6_rev" >> "$GITHUB_OUTPUT"
+
+      - name: Docker Metadata
+        if: steps.check-tag.outputs.exists != 'true'
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          flavor: latest=false
+          images: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{major}},value=${{ steps.get-caddy-version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.get-caddy-version.outputs.version }}
+            type=semver,pattern={{version}},value=${{ steps.get-caddy-version.outputs.version }}
+            type=raw,value=latest
 
       - name: Login to GitHub Container Registry
         if: github.event_name != 'pull_request' && steps.check-tag.outputs.exists != 'true'
@@ -130,18 +158,23 @@ jobs:
         with:
           provenance: false
           context: .
-          platforms: linux/amd64, linux/arm64, linux/arm/v8, linux/arm/v7
+          platforms: ${{ inputs.all_platforms && env.ALL_PLATFORMS || env.DEFAULT_PLATFORMS }}
           push: ${{ github.event_name != 'pull_request' }}
+          annotations: |
+            ${{ env.COMMON_ANNOTATIONS }}
+            index,manifest:org.opencontainers.image.base.digest=${{ steps.get-upstream-labels.outputs.caddy_digest }}
+            index,manifest:org.opencontainers.image.base.name=docker.io/library/caddy:alpine
+            index,manifest:org.opencontainers.image.created=${{ steps.get-upstream-labels.outputs.date_time }}
+            index,manifest:org.opencontainers.image.description=Caddy web server with the dynv6 DNS provider plugin
+            index,manifest:org.opencontainers.image.revision=${{ steps.get-upstream-labels.outputs.dynv6_rev }}
+            index,manifest:org.opencontainers.image.version=${{ steps.get-caddy-version.outputs.version }}
           build-args: |
             CADDY_VERSION=${{ steps.get-caddy-version.outputs.version }}
-          labels: |
-            org.opencontainers.image.base.digest=${{ steps.get-upstream-labels.outputs.caddy_digest }}
-            io.github.lapicidae.plugin.dynv6.revision=${{ steps.get-upstream-labels.outputs.dynv6_rev }}
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.get-caddy-version.outputs.version }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.get-caddy-version.outputs.minor }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.get-caddy-version.outputs.major }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            baseDigest=${{ steps.get-upstream-labels.outputs.caddy_digest }}
+            dateTime=${{ steps.get-upstream-labels.outputs.date_time }}
+            dynv6Revision=${{ steps.get-upstream-labels.outputs.dynv6_rev }}
+            caddyVersion=${{ steps.get-caddy-version.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
